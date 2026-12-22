@@ -11,6 +11,7 @@ from aws_cdk import (
     aws_lambda as _lambda,
     aws_lambda_event_sources as lambda_events,
     aws_s3 as s3,
+    aws_s3_assets as s3_assets,
     aws_sns as sns,
     aws_sqs as sqs,
 )
@@ -65,10 +66,7 @@ class StreamingStack(cdk.Stack):
                             storage_class=s3.StorageClass.INFREQUENT_ACCESS,
                             transition_after=cdk.Duration.days(30),
                         ),
-                        s3.Transition(
-                            storage_class=s3.StorageClass.GLACIER,
-                            transition_after=cdk.Duration.days(90),
-                        ),
+                        # No Glacier here: Athena can't read table files from it
                     ],
                 )
             ],
@@ -84,14 +82,16 @@ class StreamingStack(cdk.Stack):
             removal_policy=cdk.RemovalPolicy.DESTROY,
         )
 
-        # Scripts bucket for Glue job script
-        self.scripts_bucket = s3.Bucket(
+        # cdk deploy uploads the job script, so there is nothing to copy by hand
+        job_script = s3_assets.Asset(
+            self, "StreamingTransformScript", path="glue_jobs/streaming_transform.py"
+        )
+
+        database = glue.CfnDatabase(
             self,
-            "GlueScriptsBucket",
-            bucket_name=f"realtime-etl-scripts-{self.account}-{self.region}",
-            encryption=s3.BucketEncryption.S3_MANAGED,
-            block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
-            removal_policy=cdk.RemovalPolicy.DESTROY,
+            "RealtimeDatabase",
+            catalog_id=self.account,
+            database_input=glue.CfnDatabase.DatabaseInputProperty(name="realtime_etl"),
         )
 
         # ── Lambda IAM Role ────────────────────────────────────────────────────
@@ -161,7 +161,7 @@ class StreamingStack(cdk.Stack):
         self.stream.grant_read(glue_role)
         self.iceberg_bucket.grant_read_write(glue_role)
         self.checkpoint_bucket.grant_read_write(glue_role)
-        self.scripts_bucket.grant_read(glue_role)
+        job_script.grant_read(glue_role)
 
         glue_role.add_to_policy(
             iam.PolicyStatement(
@@ -180,6 +180,16 @@ class StreamingStack(cdk.Stack):
             )
         )
 
+        # Glue takes a single --conf argument, so the settings are chained inside it
+        catalog = "spark.sql.catalog.glue_catalog"
+        iceberg_settings = [
+            "spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
+            f"{catalog}=org.apache.iceberg.spark.SparkCatalog",
+            f"{catalog}.catalog-impl=org.apache.iceberg.aws.glue.GlueCatalog",
+            f"{catalog}.io-impl=org.apache.iceberg.aws.s3.S3FileIO",
+            f"{catalog}.warehouse=s3://{self.iceberg_bucket.bucket_name}/warehouse/",
+        ]
+
         # ── Glue Streaming Job ─────────────────────────────────────────────────
         self.glue_streaming_job = glue.CfnJob(
             self,
@@ -189,7 +199,7 @@ class StreamingStack(cdk.Stack):
             command=glue.CfnJob.JobCommandProperty(
                 name="gluestreaming",
                 python_version="3",
-                script_location=f"s3://{self.scripts_bucket.bucket_name}/scripts/streaming_transform.py",
+                script_location=job_script.s3_object_url,
             ),
             glue_version="4.0",
             worker_type="G.1X",
@@ -204,16 +214,11 @@ class StreamingStack(cdk.Stack):
                 "--spark-event-logs-path": f"s3://{self.checkpoint_bucket.bucket_name}/spark-logs/",
                 "--enable-continuous-cloudwatch-log": "true",
                 "--enable-glue-datacatalog": "true",
-                "--conf": (
-                    "spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions"
-                    " --conf spark.sql.catalog.glue_catalog=org.apache.iceberg.aws.glue.GlueCatalog"
-                    f" --conf spark.sql.catalog.glue_catalog.warehouse=s3://{self.iceberg_bucket.bucket_name}/warehouse/"
-                ),
-                "--KINESIS_STREAM_NAME": "realtime-event-stream",
-                "--KINESIS_REGION": self.region,
-                "--ICEBERG_BUCKET": self.iceberg_bucket.bucket_name,
+                "--datalake-formats": "iceberg",
+                "--conf": " --conf ".join(iceberg_settings),
+                "--STREAM_ARN": self.stream.stream_arn,
                 "--CHECKPOINT_LOCATION": f"s3://{self.checkpoint_bucket.bucket_name}/checkpoints/streaming/",
-                "--DATABASE_NAME": "realtime_etl",
+                "--DATABASE_NAME": database.ref,
                 "--TABLE_NAME": "events",
                 "--TempDir": f"s3://{self.checkpoint_bucket.bucket_name}/tmp/",
             },

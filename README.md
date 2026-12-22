@@ -43,6 +43,14 @@ graph LR
 
 ---
 
+## Measured in CI
+
+Merging 55,000 events (5,000 of them duplicates) into a 50,000 row Iceberg table took **2.1 seconds**. The window is 60 seconds.
+
+This is the job's own code on Spark 3.3 and Iceberg 1.0, the versions in Glue 4.0, running on a GitHub runner with local disk. Kinesis and S3 are not part of the timing. The test runs on every change and fails if a batch takes longer than the window.
+
+---
+
 ## Key Design Decisions
 
 **Why Lambda + Glue Streaming (not Kinesis Firehose)?**
@@ -74,7 +82,9 @@ aws-realtime-etl-pipeline/
 │   └── streaming_transform.py              # Glue Streaming PySpark + Iceberg MERGE INTO
 ├── producer/
 │   └── sample_producer.py                  # Local load-test producer
-└── tests/unit/test_consumer.py             # pytest — decode, DLQ, enrichment
+└── tests/
+    ├── unit/                               # Consumer, stack settings, cleaning and dedup
+    └── integration/                        # Merges real batches into an Iceberg table
 ```
 
 ---
@@ -82,8 +92,12 @@ aws-realtime-etl-pipeline/
 ## Quick Start
 
 ```bash
+# Run the checks (no AWS account needed). The second one needs Java and downloads the Iceberg jar
+pip install -r requirements-dev.txt
+python -m pytest -q
+ICEBERG_TESTS=1 python -m pytest -q
+
 # Deploy
-pip install poetry && poetry install
 cdk deploy --context account=ACCOUNT_ID --context region=us-east-1
 
 # Run load test (local)
