@@ -1,0 +1,7 @@
+# About box, topics and visibility for this repo. The Settings GitHub App
+# applies this on push to main.
+repository:
+  description: "Kinesis to Glue Streaming to Iceberg pipeline with a Lambda consumer, a dead-letter queue for bad records and consumer lag alarms. CDK v2."
+  homepage: https://rksinghdeo.github.io
+  topics: kinesis, aws-glue, apache-iceberg, streaming, aws-cdk
+  private: false
