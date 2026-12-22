@@ -43,6 +43,14 @@ graph LR
 
 ---
 
+## Measured in CI
+
+Merging 55,000 events (5,000 of them duplicates) into a 50,000 row Iceberg table took **2.1 seconds**. The window is 60 seconds.
+
+This is the job's own code on Spark 3.3 and Iceberg 1.0, the versions in Glue 4.0, running on a GitHub runner with local disk. Kinesis and S3 are not part of the timing. The test runs on every change and fails if a batch takes longer than the window.
+
+---
+
 ## Key Design Decisions
 
 **Why Lambda + Glue Streaming (not Kinesis Firehose)?**
