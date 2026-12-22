@@ -1,0 +1,7 @@
+-r requirements.txt
+boto3
+pytest>=8
+# same Spark as Glue 4.0, which needs Python 3.10
+pyspark==3.3.4; python_version < "3.11"
+pyspark==3.5.4; python_version >= "3.11"
+setuptools

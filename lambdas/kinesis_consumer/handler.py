@@ -8,7 +8,7 @@ Processing steps per record:
   2. JSON parse the event
   3. Validate required fields (event_id, event_type, timestamp)
   4. Enrich with _consumed_at, _shard_id, _sequence_number metadata
-  5. On validation failure: send to SQS DLQ and mark as BatchItemFailure
+  5. Send bad records to the SQS DLQ. Only a failed DLQ send is retried
 
 Supports partial batch success (report_batch_item_failures=True) so that
 valid records continue processing even when a subset of records are invalid.
@@ -119,8 +119,8 @@ def send_to_dlq(
     event: dict[str, Any],
     errors: list[str],
     sequence_number: str,
-) -> None:
-    """Send an invalid record to the SQS Dead Letter Queue."""
+) -> bool:
+    """Send an invalid record to the SQS Dead Letter Queue. False if that failed."""
     message_body = {
         "sequence_number": sequence_number,
         "shard_id": record["kinesis"].get("partitionKey", "unknown"),
@@ -144,8 +144,10 @@ def send_to_dlq(
             sequence_number,
             errors,
         )
+        return True
     except Exception as e:
         logger.error("Failed to send record to DLQ: %s", e)
+        return False
 
 
 def publish_metrics(valid_count: int, invalid_count: int) -> None:
@@ -203,9 +205,10 @@ def lambda_handler(event: dict[str, Any], context) -> dict[str, Any]:
 
         if decode_error:
             logger.error("Decode error for seq=%s: %s", sequence_number, decode_error)
-            send_to_dlq(record, {}, [decode_error], sequence_number)
-            # Use BatchItemFailure for unrecoverable decode errors
-            batch_item_failures.append({"itemIdentifier": sequence_number})
+            # A retry can't repair broken data. Kinesis would also send every
+            # record after this one again, so only retry if the DLQ send failed.
+            if not send_to_dlq(record, {}, [decode_error], sequence_number):
+                batch_item_failures.append({"itemIdentifier": sequence_number})
             invalid_count += 1
             continue
 
@@ -219,9 +222,8 @@ def lambda_handler(event: dict[str, Any], context) -> dict[str, Any]:
                 parsed_event.get("event_id", "<missing>"),
                 errors,
             )
-            send_to_dlq(record, parsed_event, errors, sequence_number)
-            # Do NOT add to batch_item_failures — invalid records go to DLQ,
-            # not back to Kinesis (avoids infinite retry loop for schema errors)
+            if not send_to_dlq(record, parsed_event, errors, sequence_number):
+                batch_item_failures.append({"itemIdentifier": sequence_number})
             invalid_count += 1
             continue
 

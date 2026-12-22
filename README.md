@@ -74,7 +74,9 @@ aws-realtime-etl-pipeline/
 │   └── streaming_transform.py              # Glue Streaming PySpark + Iceberg MERGE INTO
 ├── producer/
 │   └── sample_producer.py                  # Local load-test producer
-└── tests/unit/test_consumer.py             # pytest — decode, DLQ, enrichment
+└── tests/
+    ├── unit/                               # Consumer, stack settings, cleaning and dedup
+    └── integration/                        # Merges real batches into an Iceberg table
 ```
 
 ---
@@ -82,8 +84,12 @@ aws-realtime-etl-pipeline/
 ## Quick Start
 
 ```bash
+# Run the checks (no AWS account needed). The second one needs Java and downloads the Iceberg jar
+pip install -r requirements-dev.txt
+python -m pytest -q
+ICEBERG_TESTS=1 python -m pytest -q
+
 # Deploy
-pip install poetry && poetry install
 cdk deploy --context account=ACCOUNT_ID --context region=us-east-1
 
 # Run load test (local)
